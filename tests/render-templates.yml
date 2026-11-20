@@ -868,8 +868,18 @@
               - slurm_config.JobAcctGatherType == 'jobacct_gather/linux'
               - slurm_config.JobAcctGatherParams == 'OverMemoryKill,UsePss'
               - slurm_config.JobAcctGatherFrequency == 'task=10'
-              # No cgroup plugins: the role's default proctrack/pgid stays.
-              - slurm_config.ProctrackType is not defined
+              # Processes that leave the process group stay the job's, and
+              # the Epilog kills what is left (issue #40).
+              - slurm_config.ProctrackType == 'proctrack/linuxproc'
+              - slurm_config.Epilog == '/usr/local/sbin/tesp-slurm-epilog'
+              - >-
+                plays[1].pre_tasks | map('dict2items') | flatten
+                | selectattr('key', 'eq', 'ansible.builtin.copy')
+                | map(attribute='value')
+                | selectattr('dest', 'in', [tesp_slurm_epilog, '{' ~ '{ tesp_slurm_epilog }' ~ '}'])
+                | selectattr('src', 'eq', 'files/slurm/tesp-slurm-epilog')
+                | selectattr('mode', 'eq', '0755') | list | length == 1
+              # No cgroup plugins.
               - slurm_cgroup_config is not defined
               # CPUs 0..7 are the node's (an SRC VM): pin jobs (issue #39).
               - tesp_slurm_cpus_allowed == '0-7'

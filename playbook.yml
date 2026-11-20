@@ -47,6 +47,15 @@
         group: root
         mode: '0755'
 
+    # Before the role restarts slurmd with Epilog set (issue #40).
+    - name: Install the SLURM Epilog that kills a job's left-over processes
+      ansible.builtin.copy:
+        src: files/slurm/tesp-slurm-epilog
+        dest: "{{ tesp_slurm_epilog }}"
+        owner: root
+        group: root
+        mode: '0755'
+
     # task/affinity pins each job to the CPUs SLURM numbers 0..N-1. Only
     # where the node may run on all of them (see tesp_slurm_task_plugin in
     # group_vars). Tagged always: without them SLURM falls back to task/none.
