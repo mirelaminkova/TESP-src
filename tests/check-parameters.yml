@@ -324,6 +324,18 @@
       - why: a fence interface with shell syntax
         expect: Invalid task fence interfaces
         vars: {tesp_task_fence_bridge_interfaces: ['$(id)']}
+      - why: mksquashfs memory without a unit
+        expect: tesp_apptainer_mksquashfs_mem must be
+        vars: {tesp_apptainer_mksquashfs_mem: '128'}
+      - why: a fractional mksquashfs memory
+        expect: tesp_apptainer_mksquashfs_mem must be
+        vars: {tesp_apptainer_mksquashfs_mem: 1.5G}
+      - why: a trailing line break in mksquashfs memory
+        expect: tesp_apptainer_mksquashfs_mem must be
+        vars: {tesp_apptainer_mksquashfs_mem: "128M\n"}
+      - why: an apptainer.conf line break in mksquashfs memory
+        expect: tesp_apptainer_mksquashfs_mem must be
+        vars: {tesp_apptainer_mksquashfs_mem: "128M\nallow setuid = yes"}
   tasks:
     - name: Keep the default issuer list for a case
       ansible.builtin.set_fact:

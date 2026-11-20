@@ -43,6 +43,14 @@
 #                 #39). Fails where the deploy warned that the node's CPUs
 #                 can't be pinned (task/none). Needs a node with 3 or more
 #                 CPUs to tell pinning from the node's size.
+# Not run by default (name it):
+#   cold-image    ram_gb 0.25 with a large image (COLD_IMAGE, default
+#                 rocker/tidyverse:4.4.1, about 2 GB) that isn't cached on
+#                 the node: must reach COMPLETE, the conversion fitting the
+#                 task's memory (issue #42). Inconclusive (fails) if the image
+#                 was cached: clear it with `apptainer cache clean` as the
+#                 Pulsar user, or pick another COLD_IMAGE. TIMEOUT must cover
+#                 the download (default 240 s; use 900).
 # tesp-api reports no reason for a rejection yet (mirelaminkova/tesp-api#66);
 # on the workspace, `sacct` and slurmctld's log show it.
 #
@@ -60,6 +68,8 @@ REJECT_SECONDS=${REJECT_SECONDS:-60}
 read -r -a curl_opts <<<"${CURL_OPTS:-}"
 
 ALL_CASES=(fits cpu-too-big ram-too-big ram-within ram-overuse ram-overuse-setsid cpu-pinned)
+OPT_CASES=(cold-image)
+COLD_IMAGE=${COLD_IMAGE:-rocker/tidyverse:4.4.1}
 # hog <MiB> <seconds>: a shell command that holds that much memory, every
 # page written (bytes * n), then prints "held <MiB> MiB"
 HOG_IMAGE=python:3.13-alpine
@@ -239,11 +249,24 @@ case_cpu-pinned() {
     if [ -n "$bad" ]; then fail "cpu-pinned ($bad )"; else pass cpu-pinned; fi
 }
 
+# Apptainer converts an uncached image inside the task's job; the
+# conversion must fit a small ram_gb.
+case_cold-image() {
+    run cold-image "$(task 1 0.25 "$COLD_IMAGE" 'echo cold image ok')"
+    if [[ "$DETAIL" == *"Using cached SIF image"* ]]; then
+        fail "cold-image (inconclusive: $COLD_IMAGE was cached)"
+    elif [ "$STATE" != COMPLETE ]; then
+        fail "cold-image (expected COMPLETE)"
+    else
+        pass cold-image
+    fi
+}
+
 cases=("$@")
 [ ${#cases[@]} -gt 0 ] || cases=("${ALL_CASES[@]}")
 for c in "${cases[@]}"; do
-    if [[ " ${ALL_CASES[*]} " != *" $c "* ]]; then
-        echo "unknown case: $c (known: ${ALL_CASES[*]})" >&2
+    if [[ " ${ALL_CASES[*]} ${OPT_CASES[*]} " != *" $c "* ]]; then
+        echo "unknown case: $c (known: ${ALL_CASES[*]} ${OPT_CASES[*]})" >&2
         exit 2
     fi
 done
