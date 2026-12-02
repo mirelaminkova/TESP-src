@@ -476,7 +476,7 @@ tesp_container_resource_limits: auto
 # ram_gb; without a cap mksquashfs took about a third of the node's memory
 # (2 GiB of 6 GiB on the test bed for rocker/tidyverse) and the task was
 # killed. With 128M the same conversion stays under 140 MiB and took no
-# longer. A number with K, M or G; "" leaves apptainer.conf alone.
+# longer. At least 16M: a number with M or G; "" leaves apptainer.conf alone.
 tesp_apptainer_mksquashfs_mem: 128M
 
 # Task network fence (templates/task-fence.sh.j2, issue #45). Off (false)
