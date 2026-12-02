@@ -1,8 +1,10 @@
 ---
 # Checks out tesp-api at tesp_api_version (issue #41). git with force: true
 # resets every tracked file, so it reported "changed" on every run: the
-# playbook writes settings.toml into the checkout, and the next run's reset
-# undid it (and the template then wrote it again). The checkout is left
+# playbook wrote settings.toml into the checkout (before #22), and the next
+# run's reset undid it (and the template then wrote it again). Any other
+# file the playbook would write there must go in
+# tesp_api_checkout_generated_files (none today). The checkout is left
 # alone when it is already at the pinned commit, from the pinned remote,
 # with no local change to a tracked file other than the ones the playbook
 # itself writes there (tesp_api_checkout_generated_files). Anything else

@@ -148,14 +148,9 @@
       # Issue #41: only when it changes, not on every run.
       notify: Restart chronyd
 
-  handlers:
-    - name: Restart chronyd
-      ansible.builtin.service:
-        name: chronyd
-        state: restarted
-
     # Issue #43. galaxyproject.slurm restarts slurmd and slurmctld in
-    # handlers; check SLURM after them, not before.
+    # handlers; check SLURM after them, not before. A task, not a handler
+    # (issue #41 made Restart chronyd one): handlers below are only notified.
     - name: Run the SLURM handlers now
       ansible.builtin.meta: flush_handlers
 
@@ -163,6 +158,12 @@
       ansible.builtin.include_tasks: tasks/slurm-health.yml
       # Under --check on a fresh host there is no SLURM yet.
       when: not ansible_check_mode
+
+  handlers:
+    - name: Restart chronyd
+      ansible.builtin.service:
+        name: chronyd
+        state: restarted
 
 
 - name: Install TESP (GA4GH TES API backed by Pulsar)

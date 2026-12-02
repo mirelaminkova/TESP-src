@@ -135,6 +135,9 @@
       - ansible.builtin.service
       - ansible.builtin.systemd
       - ansible.builtin.systemd_service
+      - service
+      - systemd
+      - systemd_service
   tasks:
     - name: Every restart outside the handlers has a condition
       ansible.builtin.assert:
@@ -200,3 +203,48 @@
             (all_tasks | selectattr('name', 'eq', 'Write the nginx locations') | first)['ansible.builtin.include_tasks']
             == 'tasks/nginx-locations.yml'
         quiet: true
+
+    # A command, shell or script task reports "changed" on every run unless
+    # it says when it changes something; unconditional "changed" only for
+    # one that runs when something needs fixing.
+    - name: Every command says when it changes something
+      ansible.builtin.assert:
+        that:
+          - item.changed_when is defined
+          - item.changed_when is not sameas true or item.when is defined
+        fail_msg: "{{ item.name }} reports changed on every run; give it a changed_when (and a when for changed_when: true)"
+        quiet: true
+      loop: "{{ all_tasks }}"
+      loop_control:
+        label: "{{ item.name | default('?') }}"
+      when: command_modules | select('in', item) | list | length > 0
+      vars:
+        command_modules:
+          - ansible.builtin.command
+          - ansible.builtin.shell
+          - ansible.builtin.script
+          - ansible.builtin.raw
+          - command
+          - shell
+          - script
+          - raw
+
+    # Issue #43 added these right after Restart chronyd, which this issue
+    # made a handler: under handlers they would never run.
+    - name: Handlers only restart, and SLURM is checked in post_tasks
+      ansible.builtin.assert:
+        that:
+          # Module names have dots, so not selectattr: the keys of each handler.
+          - >-
+            plays | map(attribute='handlers', default=[]) | flatten | map('list') | flatten
+            | select('in', ['ansible.builtin.meta', 'meta', 'ansible.builtin.include_tasks', 'include_tasks'])
+            | list | length == 0
+          - >-
+            (slurm_play.post_tasks | selectattr('name', 'eq', 'Check that SLURM works') | first)['ansible.builtin.include_tasks']
+            == 'tasks/slurm-health.yml'
+          - names.index('Run the SLURM handlers now') > names.index('Deploy chrony.conf template')
+          - names.index('Check that SLURM works') > names.index('Run the SLURM handlers now')
+        quiet: true
+      vars:
+        slurm_play: "{{ plays | selectattr('roles', 'defined') | selectattr('roles', 'contains', 'galaxyproject.slurm') | first }}"
+        names: "{{ slurm_play.post_tasks | map(attribute='name') | list }}"
