@@ -1,7 +1,7 @@
 # Managed by Ansible (TESP-src). Do not edit by hand.
 #
 # Deployment compose for TESP-API (GA4GH TES -> Pulsar bridge).
-# Brought up with: docker compose -f docker-compose.deploy.yml up -d --build
+# Brought up with: docker compose -f docker-compose.deploy.yml up -d
 #
 #   TES client --HTTPS--> nginx (host, /tes/) --> gateway --> tesp-api:8080
 #   gateway answers /v1/service-info itself (issue #25)
@@ -15,15 +15,15 @@
 # {{ tesp_secrets_file }}, mounted below; neither goes in this file.
 #
 # The generated config files ({{ tesp_secrets_dir }}) are bind-mounted
-# read-only, never put in ./: ./ is the image build context and the Dockerfile
-# does `COPY . .`, so they would end up in an image layer. A container reads
+# read-only, never put in a checkout: {{ tesp_build_dir }} is the image build
+# context and the Dockerfile does `COPY . .`. A container reads
 # its config only at start, so each one carries the checksums of the files it
 # reads as labels: a changed file changes the label, and `docker compose up`
 # recreates that container (tasks/tesp-api-config.yml).
 services:
   tesp-api:
     build:
-      context: ./
+      context: {{ tesp_build_dir }}
       dockerfile: docker/tesp_api/Dockerfile
       target: development
     image: tesp-api

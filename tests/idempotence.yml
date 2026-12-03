@@ -182,16 +182,23 @@
           - playbook_text is not search('ansible.builtin.git:')
         quiet: true
 
-    - name: The S3 keys' mount point exists before the first build
+    # Issue #41: the image is built from a checkout nothing else writes to.
+    # And a failed build or a subnet in use must leave the running stack
+    # alone, so both come before the live checkout and `down`, and nothing is
+    # built after it.
+    - name: Everything that can fail comes before the running stack changes
       ansible.builtin.assert:
         that:
-          - names is contains("Create the S3 keys' mount point in the TESP-API checkout")
-          - >-
-            names.index("Create the S3 keys' mount point in the TESP-API checkout")
-            < names.index('Build and start the TESP-API stack')
+          - names.index("Check that the stack's subnet is free") < names.index("Build the TESP-API stack's images")
+          - names.index("Build the TESP-API stack's images") < names.index('Template the generated TESP-API config')
+          - names.index("Build the TESP-API stack's images") < names.index('Template the TES gateway config')
+          - names.index('Configure the token validator') < names.index('Check out TESP-API')
+          - names.index('Check out TESP-API') < names.index('Take the stack down to recreate its networks on the pinned subnets')
+          - start['community.docker.docker_compose_v2'].build == 'never'
         quiet: true
       vars:
-        names: "{{ all_tasks | map(attribute='name', default='') | list }}"
+        names: "{{ play_tasks | map(attribute='name', default='') | list }}"
+        start: "{{ play_tasks | selectattr('name', 'eq', 'Start the TESP-API stack') | first }}"
 
     - name: The nginx reverse proxy role runs only through tasks/nginx-locations.yml
       ansible.builtin.assert:
@@ -242,8 +249,7 @@
           - >-
             (slurm_play.post_tasks | selectattr('name', 'eq', 'Check that SLURM works') | first)['ansible.builtin.include_tasks']
             == 'tasks/slurm-health.yml'
-          - names.index('Run the SLURM handlers now') > names.index('Deploy chrony.conf template')
-          - names.index('Check that SLURM works') > names.index('Run the SLURM handlers now')
+          - names.index('Check that SLURM works') > names.index('Restart SLURM for a changed slurm.conf now')
         quiet: true
       vars:
         slurm_play: "{{ plays | selectattr('roles', 'defined') | selectattr('roles', 'contains', 'galaxyproject.slurm') | first }}"

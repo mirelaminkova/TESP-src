@@ -89,12 +89,12 @@
     # The role restarts slurmctld and slurmd for a changed slurm.conf in
     # handlers, at the end of the play. If a later task here fails, the next
     # run sees slurm.conf unchanged and never restarts them, and tasks keep
-    # running without the task prolog. So: restart now, and on every run
-    # compare what slurmctld has loaded.
+    # running with the old settings (without the task prolog, say). So:
+    # restart now, and on every run compare what slurmctld has loaded.
     - name: Restart SLURM for a changed slurm.conf now
       ansible.builtin.meta: flush_handlers
 
-    - name: Read the TaskProlog SLURM has loaded
+    - name: Read the settings SLURM has loaded
       ansible.builtin.command: scontrol show config
       register: tesp_slurm_live_config
       # slurmctld may still be starting after the handlers.
@@ -106,7 +106,7 @@
       check_mode: false
 
     # slurmctld and slurmd read slurm.conf only when they start.
-    - name: Restart SLURM to load the task prolog
+    - name: Restart SLURM to load its current settings
       ansible.builtin.systemd_service:
         name: "{{ item }}"
         state: restarted
@@ -114,20 +114,19 @@
         - "{{ slurmctld_service_name | default('slurmctld') }}"
         - "{{ slurmd_service_name | default('slurmd') }}"
       when: >-
-        not ansible_check_mode
-        and tesp_slurm_live_config.stdout is not search('^TaskProlog\\s*=\\s*' ~ (tesp_task_prolog_path | regex_escape) ~ '\\s*$', multiline=True)
-      register: tesp_slurm_prolog_restart
+        not ansible_check_mode and tesp_slurm_stale_settings | length > 0
+      register: tesp_slurm_stale_restart
 
-    - name: Wait for slurmctld after loading the task prolog
+    - name: Wait for slurmctld after loading its settings
       ansible.builtin.command: scontrol ping
-      register: tesp_slurm_prolog_ping
+      register: tesp_slurm_stale_ping
       until: >-
-        tesp_slurm_prolog_ping.rc == 0
-        and tesp_slurm_prolog_ping.stdout is search(' is UP$', multiline=True)
+        tesp_slurm_stale_ping.rc == 0
+        and tesp_slurm_stale_ping.stdout is search(' is UP$', multiline=True)
       retries: 30
       delay: 2
       changed_when: false
-      when: tesp_slurm_prolog_restart.results | default([]) | selectattr('changed') | list | length > 0
+      when: tesp_slurm_stale_restart.results | default([]) | selectattr('changed') | list | length > 0
 
     - name: Install Dependencies
       ansible.builtin.apt:
@@ -148,14 +147,14 @@
       # Issue #41: only when it changes, not on every run.
       notify: Restart chronyd
 
-    # Issue #43. galaxyproject.slurm restarts slurmd and slurmctld in
-    # handlers; check SLURM after them, not before. A task, not a handler
-    # (issue #41 made Restart chronyd one): handlers below are only notified.
-    - name: Run the SLURM handlers now
-      ansible.builtin.meta: flush_handlers
-
+    # Issue #43. After the handlers that restart slurmd and slurmctld (above).
+    # Only a warning: on a workspace whose node is already drained or down, a
+    # fix to the API must still go out. The TESP play ends with the strict
+    # check, so the deploy fails anyway.
     - name: Check that SLURM works
       ansible.builtin.include_tasks: tasks/slurm-health.yml
+      vars:
+        tesp_slurm_health_required: false
       # Under --check on a fresh host there is no SLURM yet.
       when: not ansible_check_mode
 
@@ -267,6 +266,12 @@
     # would change, as it restarts nginx every time it runs.
     - name: Write the nginx locations
       ansible.builtin.include_tasks: tasks/nginx-locations.yml
+
+    # The role restarts nginx, but no longer runs on every deploy.
+    - name: Make sure nginx runs
+      ansible.builtin.systemd_service:
+        name: nginx
+        state: started
 
   roles:
     - geerlingguy.docker
@@ -551,43 +556,32 @@
         - tesp_container_type != 'docker'
         - tesp_pulsar_groups.stdout == 'docker'
 
-    # Issue #43, again with a test job now that the Pulsar user, its groups
-    # and the task network fence are in place: what Pulsar's submissions go
-    # through. Before the tesp-api stack starts taking tasks.
-    - name: Check that the Pulsar user can run SLURM jobs
-      ansible.builtin.include_tasks: tasks/slurm-health.yml
-      vars:
-        tesp_slurm_health_job_user: "{{ pulsar_user.name }}"
-      when: not ansible_check_mode
-
-    - name: Create directory /srv/static/
-      ansible.builtin.file:
-        path: /srv/static/
-        state: directory
-        mode: '0755'
-
-    - name: Template out the welcome
-      ansible.builtin.template:
-        src: templates/welcome.html
-        dest: /srv/static/index.html
-        owner: www-data
-        group: www-data
-        mode: '0640'
-      diff: false  # shows the TES password
-
     # ---- TESP-API: GA4GH TES front-end for Pulsar ----
     # Lets TES clients submit jobs that are translated into Pulsar jobs and run
     # on this node's SLURM/DRMAA. Deployed as a Docker Compose stack
     # (tesp-api + MongoDB + a token-injecting Pulsar proxy).
-    # Issue #41: without a forced reset on every run (see the task file).
-    - name: Check out TESP-API
-      ansible.builtin.include_tasks: tasks/tesp-api-checkout.yml
+    #
+    # The order keeps a running stack working if the deploy stops: first what
+    # can fail and changes nothing the running containers read (the subnet
+    # check, building and pulling the images), then the config, and the
+    # checkout (mounted in the tesp-api container) last.
 
-    - name: Ensure TESP-API MongoDB data directory exists
-      ansible.builtin.file:
-        path: "{{ tesp_install_dir }}/docker/mongodb/data"
-        state: directory
-        mode: '0755'
+    # Issue #44: the stack's network has a fixed subnet (tesp_stack_subnet).
+    # It must not collide with another Docker network or a route of the
+    # workspace; the stack's own network, from an earlier deploy, doesn't
+    # count. Read-only, so in check mode too.
+    - name: Check that the stack's subnet is free
+      ansible.builtin.script:
+        cmd: >-
+          files/check_stack_subnet.py {{ tesp_stack_subnet | quote }}
+          {{ tesp_compose_project | quote }}
+        executable: python3
+      register: tesp_stack_subnet_check
+      changed_when: false
+      check_mode: false
+
+    - name: Build the TESP-API stack's images
+      ansible.builtin.include_tasks: tasks/tesp-api-images.yml
 
     # Issue #10: settings.toml and the S3 keys, outside the image build
     # context; a change recreates tesp-api (see the task file).
@@ -605,9 +599,9 @@
       # template errors visible.
       diff: false
 
-    # Earlier versions wrote it into the image build context, so every image
+    # Earlier versions wrote it into the checkout, then also the image build context, so every image
     # built from there holds the token.
-    - name: Remove the Pulsar proxy config from the tesp-api build context
+    - name: Remove the Pulsar proxy config from the tesp-api checkout
       ansible.builtin.file:
         path: "{{ tesp_install_dir }}/pulsar-token-proxy.conf"
         state: absent
@@ -632,7 +626,7 @@
              if not ansible_check_mode
              else tesp_pulsar_proxy_conf_stat.stat.checksum | default('check-mode') }}
 
-    # Issue #25. Outside tesp_install_dir, the image build context.
+    # Issue #25. Outside tesp_install_dir, mounted in the tesp-api container.
     - name: Create the TES gateway directory
       ansible.builtin.file:
         path: "{{ tesp_gateway_dir }}"
@@ -744,32 +738,16 @@
         mode: '0644'
 
     # ---- Token validator (issue #26), only with tesp_oauth_enabled ----
-    - name: Install the token validator
+    - name: Configure the token validator
       when: tesp_oauth_enabled | bool
       block:
-        - name: Create the validator directories
+        - name: Create the validator's config directory
           ansible.builtin.file:
-            path: "{{ item }}"
+            path: "{{ tesp_gateway_dir }}/validator"
             state: directory
             owner: root
             group: root
             mode: '0755'
-          loop:
-            - "{{ tesp_validator_dir }}"
-            - "{{ tesp_gateway_dir }}/validator"
-
-        # The image build context: only these files.
-        - name: Copy the validator sources
-          ansible.builtin.copy:
-            src: "files/tes-validator/{{ item }}"
-            dest: "{{ tesp_validator_dir }}/{{ item }}"
-            owner: root
-            group: root
-            mode: '0644'
-          loop:
-            - Dockerfile
-            - requirements.txt
-            - tes_validator.py
 
         - name: Check the validator's CA bundle
           ansible.builtin.stat:
@@ -800,20 +778,18 @@
           ansible.builtin.set_fact:
             tesp_validator_conf_checksum: "{{ tesp_validator_conf.checksum | default('check-mode') }}"
 
-    # Issue #41: Docker creates the mount point of the S3 keys
-    # (/app/.secrets.toml, see the compose file) in the checkout, the image
-    # build context, when tesp-api first starts. The next run's build then
-    # saw a new file and rebuilt the image once. An empty file from the
-    # start; times preserved, so it never reports a change.
-    - name: Create the S3 keys' mount point in the TESP-API checkout
+    # tesp-api runs from this checkout (mounted at /app). Upgrading from a
+    # version that kept the generated settings.toml in it resets that file to
+    # the fork's defaults (no password), so right before the stack starts anew.
+    # Issue #41: without a forced reset on every run (see the task file).
+    - name: Check out TESP-API
+      ansible.builtin.include_tasks: tasks/tesp-api-checkout.yml
+
+    - name: Ensure TESP-API MongoDB data directory exists
       ansible.builtin.file:
-        path: "{{ tesp_install_dir }}/.secrets.toml"
-        state: touch
-        owner: root
-        group: root
-        mode: '0644'
-        modification_time: preserve
-        access_time: preserve
+        path: "{{ tesp_install_dir }}/docker/mongodb/data"
+        state: directory
+        mode: '0755'
 
     - name: Template TESP-API deployment compose file
       ansible.builtin.template:
@@ -822,20 +798,6 @@
         owner: root
         group: root
         mode: '0644'
-
-    # Issue #44: the stack's network has a fixed subnet (tesp_stack_subnet).
-    # It must not collide with another Docker network or a route of the
-    # workspace; the stack's own network, from an earlier deploy, doesn't
-    # count. Read-only, so in check mode too.
-    - name: Check that the stack's subnet is free
-      ansible.builtin.script:
-        cmd: >-
-          files/check_stack_subnet.py {{ tesp_stack_subnet | quote }}
-          {{ tesp_compose_project | quote }}
-        executable: python3
-      register: tesp_stack_subnet_check
-      changed_when: false
-      check_mode: false
 
     # An earlier version let Docker pick the subnets, and Compose doesn't
     # always recreate a network whose addresses changed. Taking the stack
@@ -858,13 +820,13 @@
         old.get('default') not in [none, pinned.default]
         or (tesp_oauth_enabled | bool and old.get('auth') not in [none, pinned.auth])
 
-    - name: Build and start the TESP-API stack
+    - name: Start the TESP-API stack
       community.docker.docker_compose_v2:
         project_src: "{{ tesp_install_dir }}"
         project_name: "{{ tesp_compose_project }}"
         files:
           - docker-compose.deploy.yml
-        build: always
+        build: never  # tasks/tesp-api-images.yml built them
         state: present
         # Until every container runs and the validator is healthy.
         wait: true
@@ -903,6 +865,31 @@
       loop: "{{ tesp_stack_networks.results }}"
       loop_control:
         label: "{{ item.item }}"
+      when: not ansible_check_mode
+
+    - name: Create directory /srv/static/
+      ansible.builtin.file:
+        path: /srv/static/
+        state: directory
+        mode: '0755'
+
+    - name: Template out the welcome
+      ansible.builtin.template:
+        src: templates/welcome.html
+        dest: /srv/static/index.html
+        owner: www-data
+        group: www-data
+        mode: '0640'
+      diff: false  # shows the TES password
+
+    # Issue #43, again with a test job now that the Pulsar user, its groups
+    # and the task network fence are in place: what Pulsar's submissions go
+    # through. Last, and strict: the deploy fails if SLURM doesn't work, but
+    # with the new API running.
+    - name: Check that the Pulsar user can run SLURM jobs
+      ansible.builtin.include_tasks: tasks/slurm-health.yml
+      vars:
+        tesp_slurm_health_job_user: "{{ pulsar_user.name }}"
       when: not ansible_check_mode
 
   handlers:

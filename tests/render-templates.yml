@@ -1324,20 +1324,46 @@
 
         # A failed run after slurm.conf changed would drop the role's restart
         # handlers; the next run must still get the prolog loaded.
-        - name: The playbook makes SLURM load the TaskProlog on every run
+        - name: The playbook makes SLURM load its current settings on every run
           vars:
             prereq: "{{ plays | selectattr('name', 'eq', 'Install pre-requisites (SLURM, DRMAA, time sync)') | first }}"
             names: "{{ prereq.post_tasks | map(attribute='name') | list }}"
           ansible.builtin.assert:
             that:
               - names[:4] == ['Restart SLURM for a changed slurm.conf now',
-                              'Read the TaskProlog SLURM has loaded',
-                              'Restart SLURM to load the task prolog',
-                              'Wait for slurmctld after loading the task prolog']
+                              'Read the settings SLURM has loaded',
+                              'Restart SLURM to load its current settings',
+                              'Wait for slurmctld after loading its settings']
               - prereq.post_tasks[0]['ansible.builtin.meta'] == 'flush_handlers'
               - prereq.post_tasks[1]['ansible.builtin.command'] == 'scontrol show config'
-              - prereq.post_tasks[2].when is search('tesp_slurm_live_config.stdout is not search')
+              - prereq.post_tasks[2].when is search('tesp_slurm_stale_settings [|] length > 0')
               - prereq.post_tasks[2].when is search('not ansible_check_mode')
+              - tesp_slurm_restart_settings | difference(slurm_config) | length == 0
+
+        # As scontrol prints them.
+        - name: SLURM restarts for each setting it hasn't loaded
+          vars:
+            loaded:
+              TaskProlog: "{{ tesp_task_prolog_path }}"
+              TaskPlugin: "{{ tesp_slurm_task_plugin }}"
+              Epilog: "{{ tesp_slurm_epilog }}"
+              ProctrackType: proctrack/linuxproc
+            tesp_slurm_live_config:
+              stdout: |
+                {% for k, v in (loaded | combine(item.change)).items() %}
+                {{ '%-23s' % k }} = {{ v }}
+                {% endfor %}
+                TaskPluginParam         = (null type)
+                EpilogMsgTime           = 2000 usec
+          ansible.builtin.assert:
+            that: tesp_slurm_stale_settings == item.stale
+            fail_msg: "{{ tesp_slurm_stale_settings }} != {{ item.stale }}"
+            quiet: true
+          loop:
+            - {change: {}, stale: []}
+            - {change: {TaskProlog: (null)}, stale: [TaskProlog]}
+            - {change: {TaskPlugin: task/cgroup}, stale: [TaskPlugin]}
+            - {change: {Epilog: (null), ProctrackType: proctrack/pgid}, stale: [Epilog, ProctrackType]}
 
         # Issue #48: tesp_task_fence_enabled. On: the unit and the rules, as
         # before. Off: disable first, in the first play (that drops the
@@ -1541,7 +1567,7 @@
             post_task_names: >-
               |{{ tesp_play.post_tasks | map(attribute='name') | join('|') }}|
             fence_then_stack: >-
-              \|Put the task network fence in force\|.*\|Build and start the TESP-API stack\|
+              \|Put the task network fence in force\|.*\|Start the TESP-API stack\|
             pulsar_role_in_roles: >-
               {{ tesp_play.roles | select('mapping')
                  | selectattr('role', 'eq', 'galaxyproject.pulsar') | list | length == 1 }}

@@ -2,7 +2,7 @@
 # Issue #10: tesp-api's generated config (tasks/tesp-api-config.yml) stays
 # out of the image build context, and a changed config changes tesp-api's
 # compose definition, and only that one, so `docker compose up` (the
-# playbook's "Build and start" task) recreates tesp-api. (pulsar-proxy's
+# playbook's "Start the TESP-API stack" task) recreates tesp-api. (pulsar-proxy's
 # config is checked in render-templates.yml.)
 # Runs locally without root or Docker:
 #

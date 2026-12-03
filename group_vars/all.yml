@@ -69,6 +69,19 @@ slurm_config:
   # the Epilog kills what is left of the job afterwards.
   ProctrackType: proctrack/linuxproc
   Epilog: "{{ tesp_slurm_epilog }}"
+# Settings in slurm_config that slurmctld and slurmd read only when they start;
+# playbook.yml restarts them when they run with other values.
+tesp_slurm_restart_settings: [TaskProlog, TaskPlugin, Epilog, ProctrackType]
+# Those that differ from `scontrol show config` ("Name   = value").
+tesp_slurm_stale_settings: >-
+  {%- set stale = [] -%}
+  {%- for name in tesp_slurm_restart_settings
+        if tesp_slurm_live_config.stdout is not search(
+          '^' ~ name ~ '\\s*=\\s*' ~ (slurm_config[name] | string | regex_escape) ~ '\\s*$',
+          multiline=True) -%}
+  {%- set _ = stale.append(name) -%}
+  {%- endfor -%}
+  {{ stale }}
 # Installed by playbook.yml before galaxyproject.slurm writes slurm.conf.
 tesp_task_prolog_path: /usr/local/sbin/tesp-task-prolog
 # Online CPUs, as slurmd counts them; more than slurmd finds drains the node.
@@ -121,8 +134,19 @@ tesp_slurm_health_delay: 2
 # Then look again after this many seconds (a daemon that dies right after
 # starting, a drain that appears once slurmd registers).
 tesp_slurm_health_settle: 5
-# Node states (sinfo %T) that can take a task.
-tesp_slurm_usable_states: [idle, mixed, allocated, completing]
+# Node states (sinfo %T) that can take a task, now or after the running ones.
+# SLURM 21.08 also has: allocated+ (some of its jobs are completing), mixed-
+# and planned (kept free for a queued job). Not a trailing *: no response.
+tesp_slurm_usable_states:
+  - idle
+  - mixed
+  - mixed-
+  - allocated
+  - allocated+
+  - completing
+  - planned
+# false: only warn (the first check in playbook.yml).
+tesp_slurm_health_required: true
 # The test job (as the Pulsar user, at the end of the TESP play).
 tesp_slurm_health_job_name: tesp-deploy-check
 tesp_slurm_health_job_timeout: 120
@@ -243,13 +267,11 @@ tesp_install_dir: /srv/tesp-api
 # the stack's networks (<project>_default and <project>_auth).
 tesp_compose_project: >-
   {{ tesp_install_dir | basename | lower | regex_replace('[^a-z0-9_-]', '') }}
-# Tracked files of the tesp-api checkout that the playbook overwrites, so
-# a change to them doesn't count as a local change that needs a forced
-# checkout (tasks/tesp-api-checkout.yml). None since #22: settings.toml goes
-# to tesp_settings_file and is bind-mounted over the checkout's own. A
-# checkout still holding a settings.toml from before #22 gets one forced
-# checkout, which puts the tracked file back.
-tesp_api_checkout_generated_files: []
+# A second checkout, to build the tesp-api image from before anything the
+# running stack uses changes (tasks/tesp-api-images.yml). The image build
+# context (the Dockerfile does COPY . .): never write anything there.
+tesp_build_dir: /srv/tesp-api-build
+tesp_build_compose_file: "{{ tesp_secrets_dir }}/docker-compose.build.yml"
 # Host-localhost port of the gateway container (the /tes/ nginx proxy_pass
 # above). Named after tesp-api, which had this port before the gateway.
 tesp_api_port: 8080
@@ -266,7 +288,7 @@ tesp_nginx_image: "nginx:1.30.5-alpine@sha256:0985e772fb9f729e6fa0980da05fca5d9c
 # TES gateway (issue #25): an nginx container in the tesp-api stack between
 # the host nginx and tesp-api. It serves /v1/service-info itself and proxies
 # everything else to tesp-api, which has no host port. Its files live outside
-# tesp_install_dir, the image build context.
+# tesp_install_dir, which is mounted in the tesp-api container.
 tesp_gateway_dir: /etc/tesp-gateway
 
 # GA4GH service-info served at /tes/v1/service-info (see "Service info" in the
@@ -576,8 +598,8 @@ tesp_s3_presign_expiry_seconds: 3600          # download URLs handed to Pulsar
 # Upload URLs; must cover a whole task run. Both at most 604800 (7 days).
 tesp_s3_output_presign_expiry_seconds: 86400
 # Generated tesp-api config. Root-only, and outside tesp_install_dir on
-# purpose: that directory is the image build context (the Dockerfile does
-# COPY . .), so a file with a secret in it would be baked into an image layer.
+# purpose: that directory is mounted in the tesp-api container, and
+# tesp_build_dir is the image build context.
 # Each file is bind-mounted read-only (templates/tesp-api/docker-compose.yml.j2).
 tesp_secrets_dir: /etc/tesp-api
 # S3 key pair; /app/.secrets.toml in the tesp-api container.
@@ -585,8 +607,8 @@ tesp_secrets_file: "{{ tesp_secrets_dir }}/secrets.toml"
 # Holds the TES password; /app/settings.toml in the tesp-api container.
 tesp_settings_file: "{{ tesp_secrets_dir }}/settings.toml"
 # pulsar-proxy's nginx config, which holds the Pulsar token. Here rather than
-# in tesp_install_dir, the image build context (`COPY . .`), so that no image
-# layer holds the token. Bind-mounted read-only into pulsar-proxy.
+# in a tesp-api checkout (the image build context), so that no image layer
+# holds the token. Bind-mounted read-only into pulsar-proxy.
 tesp_pulsar_proxy_conf: "{{ tesp_secrets_dir }}/pulsar-token-proxy.conf"
 # Pulsar's private_token, generated on the first run and reused on later ones
 # (tasks/pulsar-token.yml). Delete it and re-run to rotate the token.

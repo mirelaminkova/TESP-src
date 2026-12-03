@@ -7,6 +7,7 @@
 #
 # Included by playbook.yml after the SLURM handlers have run. Variables
 # (defaults in group_vars/all.yml):
+#   tesp_slurm_health_required  false = only warn when SLURM doesn't work
 #   tesp_slurm_health_job_user  also run a one-second batch job as this user
 #                               ('' = no job); only when the node is idle and
 #                               nothing is queued, so a re-run doesn't wait
@@ -26,6 +27,17 @@
       {{ tesp_slurm_nodes.stdout_lines | default([])
          | map('split') | map('last')
          | reject('in', tesp_slurm_usable_states) | list }}
+    # Of the failed task, for the rescue section.
+    tesp_slurm_health_report: >-
+      {{ ['SLURM does not work, so no TES task could run. Failed: '
+          ~ ansible_failed_task.name ~ ' ('
+          ~ (((ansible_failed_result.stdout_lines | default([]))
+              + (ansible_failed_result.stderr_lines | default([]))
+              + [ansible_failed_result.msg | default('')])
+             | map('trim') | select | join('; '))
+          ~ '). A drained or down node stays so once the cause is fixed: '
+          ~ 'scontrol update nodename=<node> state=resume.']
+         + tesp_slurm_diagnostics.stdout_lines }}
   block:
     - name: Wait for slurmd and slurmctld to run
       # is-active only reads; the systemd module would start them.
@@ -192,15 +204,12 @@
       changed_when: false
       failed_when: false
 
+    - name: Warn that SLURM does not work (the deploy goes on, but fails at the end unless SLURM works by then)
+      ansible.builtin.debug:
+        msg: "{{ tesp_slurm_health_report }}"
+      when: not tesp_slurm_health_required | bool
+
     - name: Stop the deploy because SLURM does not work
       ansible.builtin.fail:
-        msg: >-
-          {{ ['SLURM does not work, so no TES task could run. Failed: '
-              ~ ansible_failed_task.name ~ ' ('
-              ~ (((ansible_failed_result.stdout_lines | default([]))
-                  + (ansible_failed_result.stderr_lines | default([]))
-                  + [ansible_failed_result.msg | default('')])
-                 | map('trim') | select | join('; '))
-              ~ '). A drained or down node stays so once the cause is fixed: '
-              ~ 'scontrol update nodename=<node> state=resume.']
-             + tesp_slurm_diagnostics.stdout_lines }}
+        msg: "{{ tesp_slurm_health_report }}"
+      when: tesp_slurm_health_required | bool
