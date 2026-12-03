@@ -1,0 +1,68 @@
+---
+# Builds and pulls every image of the tesp-api stack, while the running stack
+# stays as it is: if a build or a pull fails, the deploy stops and the old
+# API keeps running, also after a reboot. So not from tesp_install_dir, which
+# the running tesp-api container has mounted, but from a checkout of its own
+# (tesp_build_dir), and before the playbook changes the config and checkout the
+# running containers read. `docker compose up` then builds nothing.
+#
+# Included by playbook.yml.
+
+- name: Check out TESP-API to build its image from
+  ansible.builtin.include_tasks: tesp-api-checkout.yml
+  vars:
+    tesp_install_dir: "{{ tesp_build_dir }}"
+
+# The validator's image build context: only these files.
+- name: Create the validator's build context
+  ansible.builtin.file:
+    path: "{{ tesp_validator_dir }}"
+    state: directory
+    owner: root
+    group: root
+    mode: '0755'
+  when: tesp_oauth_enabled | bool
+
+- name: Copy the validator sources
+  ansible.builtin.copy:
+    src: "files/tes-validator/{{ item }}"
+    dest: "{{ tesp_validator_dir }}/{{ item }}"
+    owner: root
+    group: root
+    mode: '0644'
+  loop:
+    - Dockerfile
+    - requirements.txt
+    - tes_validator.py
+  when: tesp_oauth_enabled | bool
+
+# The same template as the stack's compose file, for its images only. The
+# checksums (container labels) aren't known yet and don't matter here.
+- name: Template the compose file to build from
+  ansible.builtin.template:
+    src: templates/tesp-api/docker-compose.yml.j2
+    dest: "{{ tesp_build_compose_file }}"
+    owner: root
+    group: root
+    mode: '0644'
+  vars:
+    tesp_settings_checksum: build
+    tesp_s3_keys_checksum: build
+    tesp_pulsar_proxy_conf_checksum: build
+
+# No container starts or stops here, so nothing has changed yet; "Start the
+# TESP-API stack" reports it when a new image recreates a container.
+- name: Build and pull the TESP-API stack's images
+  ansible.builtin.command:
+    argv: "{{ ['docker', 'compose', '--project-name', tesp_compose_project,
+               '--project-directory', tesp_build_dir,
+               '--file', tesp_build_compose_file] + item }}"
+  # Build metadata (with the time) would give the same image a new ID each run.
+  environment:
+    BUILDX_NO_DEFAULT_ATTESTATIONS: "1"
+  changed_when: false
+  loop:
+    - [build]
+    - [pull, --ignore-buildable, --policy, missing]
+  loop_control:
+    label: "{{ item | first }}"

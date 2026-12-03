@@ -1,16 +1,13 @@
 ---
-# Checks out tesp-api at tesp_api_version (issue #41). git with force: true
-# resets every tracked file, so it reported "changed" on every run: the
-# playbook wrote settings.toml into the checkout (before #22), and the next
-# run's reset undid it (and the template then wrote it again). Any other
-# file the playbook would write there must go in
-# tesp_api_checkout_generated_files (none today). The checkout is left
-# alone when it is already at the pinned commit, from the pinned remote,
-# with no local change to a tracked file other than the ones the playbook
-# itself writes there (tesp_api_checkout_generated_files). Anything else
-# (a fresh host, a new pin, a hand-edited file) gets the forced checkout.
+# Checks out tesp-api at tesp_api_version in tesp_install_dir (issue #41).
+# git with force: true reports "changed" whenever it resets a file, so the
+# checkout is left alone when it is already at the pinned commit, from the
+# pinned remote, with no local change to a tracked file. Anything else (a
+# fresh host, a new pin, a hand-edited file, the settings.toml versions before
+# #22 wrote there) gets the forced checkout.
 #
-# Included by playbook.yml and tests/tesp-api-checkout.yml.
+# Included by playbook.yml, tasks/tesp-api-images.yml (for the checkout the
+# image is built from) and tests/tesp-api-checkout.yml.
 
 # The git module has no read-only way to ask this. Any error (no checkout,
 # no git) prints less than three lines, and the checkout runs.
@@ -20,8 +17,9 @@
     cd {{ tesp_install_dir | quote }}
     git rev-parse --verify --quiet 'HEAD^{commit}'
     git remote get-url origin
-    changes=$(git status --porcelain --untracked-files=no -- . \
-      {% for f in tesp_api_checkout_generated_files %}{{ (':(exclude)' ~ f) | quote }} {% endfor %})
+    # No optional locks: they would rewrite .git/index, which is part of the
+    # image build context.
+    changes=$(git --no-optional-locks status --porcelain --untracked-files=no)
     if [ -z "$changes" ]; then echo clean; else echo changed; fi
   register: tesp_api_checkout
   changed_when: false
@@ -33,6 +31,9 @@
     repo: "{{ tesp_api_repo }}"
     dest: "{{ tesp_install_dir }}"
     version: "{{ tesp_api_version }}"
+    # HEAD where the remote is the build checkout: it has the pinned commit
+    # checked out, but maybe on no branch. Unset, git fetches every branch.
+    refspec: "{{ tesp_api_refspec | default(omit) }}"
     force: true
   register: tesp_api_checkout_clone
   when: tesp_api_checkout.stdout_lines != [tesp_api_version, tesp_api_repo, 'clean']

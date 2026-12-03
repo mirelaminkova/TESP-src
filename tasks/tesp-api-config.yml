@@ -4,14 +4,14 @@
 # playbook.yml, and by tests/tesp-api-config.yml and tests/e2e/render-stack.yml,
 # so the tests run these very tasks.
 #
-# The files go to tesp_secrets_dir (root, 0700), never to tesp_install_dir:
-# that is the image build context and the Dockerfile does `COPY . .`, so a
-# file there would end up in an image layer. docker-compose.yml.j2
+# The files go to tesp_secrets_dir (root, 0700), never to a tesp-api checkout:
+# tesp_build_dir is the image build context and the Dockerfile does `COPY . .`,
+# so a file there would end up in an image layer. docker-compose.yml.j2
 # bind-mounts each file read-only.
 #
 # tesp-api reads these files only when it starts. Their checksums go into
 # labels on the tesp-api service, so a changed file changes its definition
-# and the "Build and start" task's `docker compose up` recreates it. Unlike
+# and the "Start the TESP-API stack" task's `docker compose up` recreates it. Unlike
 # a handler, this also catches up on the next run after a run that failed
 # before the stack was up. (pulsar-proxy's config does the same in
 # playbook.yml.)

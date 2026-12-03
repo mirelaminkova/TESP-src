@@ -28,6 +28,21 @@
       - why: a mixed node is usable
         states: [mixed]
         expect_ok: true
+      - why: an allocated node with completing jobs is usable
+        states: [allocated+]
+        expect_ok: true
+      - why: a mixed node planned for a queued job is usable
+        states: [mixed-]
+        expect_ok: true
+      - why: an idle node planned for a queued job is usable
+        states: [planned]
+        expect_ok: true
+      - why: an allocated node that doesn't respond
+        states: ['allocated*']
+        expect: ['Wait for the SLURM node to be usable', 'allocated*']
+      - why: a mixed node that doesn't respond
+        states: ['mixed*']
+        expect: ['Wait for the SLURM node to be usable', 'mixed*']
       - why: no test job without a job user
         states: [idle]
         job_user: ''
@@ -57,6 +72,11 @@
       - why: sinfo lists no node
         states: ['']
         expect: ['Wait for the SLURM node to be usable']
+      - why: a drained node only warns where the check isn't required
+        states: [drained]
+        required: false
+        expect_ok: true
+        expect_rescue: true
       - why: a completing node is usable
         states: [completing]
         expect_ok: true
@@ -109,7 +129,7 @@
 
     # The checks only help where the playbook runs them: after the SLURM
     # handlers (which restart slurmd and slurmctld), and again with a test job
-    # as the Pulsar user before the tesp-api stack starts.
+    # as the Pulsar user once the tesp-api stack runs.
     - name: Read playbook.yml
       ansible.builtin.set_fact:
         plays: "{{ lookup('ansible.builtin.file', '../playbook.yml') | from_yaml }}"
@@ -126,13 +146,13 @@
         slurm_play: "{{ plays | selectattr('roles', 'defined') | selectattr('roles', 'contains', 'galaxyproject.slurm') | first }}"
         tesp_play: "{{ plays | selectattr('name', 'eq', 'Install TESP (GA4GH TES API backed by Pulsar)') | first }}"
 
-    - name: The playbook checks SLURM after its handlers, and as the Pulsar user before the stack
+    - name: The playbook checks SLURM after its handlers, and as the Pulsar user at the end
       ansible.builtin.assert:
         that:
           - slurm_check['ansible.builtin.include_tasks'] == 'tasks/slurm-health.yml'
           - slurm_post_tasks[-1] == 'Check that SLURM works'
-          - slurm_post_tasks[-2] == 'Run the SLURM handlers now'
-          - (slurm_play_flush | first)['ansible.builtin.meta'] == 'flush_handlers'
+          - not slurm_check.vars.tesp_slurm_health_required
+          - slurm_post_tasks.index('Restart SLURM for a changed slurm.conf now') < slurm_post_tasks.index('Check that SLURM works')
           - pulsar_check['ansible.builtin.include_tasks'] == 'tasks/slurm-health.yml'
           # Rendered or not, depending on ansible-core.
           - pulsar_check.vars.tesp_slurm_health_job_user is search('pulsar')
@@ -147,14 +167,12 @@
           - >-
             tesp_post_tasks.index('Check that the Pulsar user can run SLURM jobs')
             > tesp_post_tasks.index('Restart Pulsar without the docker group')
-          - >-
-            tesp_post_tasks.index('Check that the Pulsar user can run SLURM jobs')
-            < tesp_post_tasks.index('Build and start the TESP-API stack')
+          # Strict, and last: a broken node fails the deploy, but doesn't
+          # keep a fix to the API from going out.
+          - pulsar_check.vars.tesp_slurm_health_required is not defined
+          - tesp_slurm_health_required
+          - tesp_post_tasks[-1] == 'Check that the Pulsar user can run SLURM jobs'
         quiet: true
-      vars:
-        slurm_play_flush: >-
-          {{ (plays | selectattr('roles', 'defined') | selectattr('roles', 'contains', 'galaxyproject.slurm') | first).post_tasks
-             | selectattr('name', 'eq', 'Run the SLURM handlers now') | list }}
 
     - name: Remove the stand-ins
       ansible.builtin.file:

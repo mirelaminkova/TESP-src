@@ -396,6 +396,8 @@
                 == '0123abcd'
               # Outside the image build context, like the secrets file.
               - not tesp_gateway_dir.startswith(tesp_install_dir)
+              - not tesp_gateway_dir.startswith(tesp_build_dir)
+              - compose.services['tesp-api'].build.context == tesp_build_dir
               - >-
                 nginx_reverse_proxy_locations
                 | selectattr('name', '==', 'tes') | map(attribute='proxy_pass')
@@ -1144,16 +1146,17 @@
                  | map('to_json') | select('search', 'set_fact": [{]"tesp_pulsar_proxy_conf_checksum"')
                  | map('from_json') | list }}
 
-        # tesp_install_dir is the tesp-api image's build context (COPY . .):
+        # tesp_build_dir is the tesp-api image's build context (COPY . .):
         # a file there that holds the token ends up in every image layer.
         - name: The Pulsar proxy config is outside the image build context
           ansible.builtin.assert:
             that:
               - not (tesp_pulsar_proxy_conf | dirname).startswith(tesp_install_dir)
+              - not (tesp_pulsar_proxy_conf | dirname).startswith(tesp_build_dir)
               - (tesp_pulsar_proxy_conf ~ ':/etc/nginx/conf.d/default.conf:ro') in files['docker-compose.yml']
             fail_msg: >-
               pulsar-token-proxy.conf must live outside {{ tesp_install_dir }}
-              (the image build context) and be what pulsar-proxy mounts (#8)
+              and {{ tesp_build_dir }} (the image build context) and be what pulsar-proxy mounts (#8)
 
         - name: The Pulsar role doesn't show diffs
           ansible.builtin.assert:
@@ -1181,9 +1184,11 @@
               - not (tesp_settings_file is match(tesp_install_dir ~ '/'))
               - not (tesp_secrets_file is match(tesp_install_dir ~ '/'))
               - not (tesp_pulsar_proxy_conf is match(tesp_install_dir ~ '/'))
+              - not (tesp_settings_file is match(tesp_build_dir ~ '/'))
+              - not (tesp_secrets_file is match(tesp_build_dir ~ '/'))
             fail_msg: >-
-              a generated tesp-api config file is in tesp_install_dir, the
-              image build context, or isn't mounted from tesp_secrets_dir
+              a generated tesp-api config file is in tesp_install_dir or
+              tesp_build_dir, or isn't mounted from tesp_secrets_dir
 
         - name: The tesp-api service carries the checksums of the config it reads
           ansible.builtin.assert:
@@ -1236,7 +1241,7 @@
           ansible.builtin.assert:
             that:
               - >-
-                not (dest is search('tesp_install_dir'))
+                not (dest is search('tesp_install_dir|tesp_build_dir'))
                 or dest is search('/docker-compose\.deploy\.yml$')
             quiet: true
           loop: "{{ build_context_tasks }}"
@@ -1324,20 +1329,46 @@
 
         # A failed run after slurm.conf changed would drop the role's restart
         # handlers; the next run must still get the prolog loaded.
-        - name: The playbook makes SLURM load the TaskProlog on every run
+        - name: The playbook makes SLURM load its current settings on every run
           vars:
             prereq: "{{ plays | selectattr('name', 'eq', 'Install pre-requisites (SLURM, DRMAA, time sync)') | first }}"
             names: "{{ prereq.post_tasks | map(attribute='name') | list }}"
           ansible.builtin.assert:
             that:
               - names[:4] == ['Restart SLURM for a changed slurm.conf now',
-                              'Read the TaskProlog SLURM has loaded',
-                              'Restart SLURM to load the task prolog',
-                              'Wait for slurmctld after loading the task prolog']
+                              'Read the settings SLURM has loaded',
+                              'Restart SLURM to load its current settings',
+                              'Wait for slurmctld after loading its settings']
               - prereq.post_tasks[0]['ansible.builtin.meta'] == 'flush_handlers'
               - prereq.post_tasks[1]['ansible.builtin.command'] == 'scontrol show config'
-              - prereq.post_tasks[2].when is search('tesp_slurm_live_config.stdout is not search')
+              - prereq.post_tasks[2].when is search('tesp_slurm_stale_settings [|] length > 0')
               - prereq.post_tasks[2].when is search('not ansible_check_mode')
+              - tesp_slurm_restart_settings | difference(slurm_config) | length == 0
+
+        # As scontrol prints them.
+        - name: SLURM restarts for each setting it hasn't loaded
+          vars:
+            loaded:
+              TaskProlog: "{{ tesp_task_prolog_path }}"
+              TaskPlugin: "{{ tesp_slurm_task_plugin }}"
+              Epilog: "{{ tesp_slurm_epilog }}"
+              ProctrackType: proctrack/linuxproc
+            tesp_slurm_live_config:
+              stdout: |
+                {% for k, v in (loaded | combine(item.change)).items() %}
+                {{ '%-23s' % k }} = {{ v }}
+                {% endfor %}
+                TaskPluginParam         = (null type)
+                EpilogMsgTime           = 2000 usec
+          ansible.builtin.assert:
+            that: tesp_slurm_stale_settings == item.stale
+            fail_msg: "{{ tesp_slurm_stale_settings }} != {{ item.stale }}"
+            quiet: true
+          loop:
+            - {change: {}, stale: []}
+            - {change: {TaskProlog: (null)}, stale: [TaskProlog]}
+            - {change: {TaskPlugin: task/cgroup}, stale: [TaskPlugin]}
+            - {change: {Epilog: (null), ProctrackType: proctrack/pgid}, stale: [Epilog, ProctrackType]}
 
         # Issue #48: tesp_task_fence_enabled. On: the unit and the rules, as
         # before. Off: disable first, in the first play (that drops the
@@ -1541,7 +1572,7 @@
             post_task_names: >-
               |{{ tesp_play.post_tasks | map(attribute='name') | join('|') }}|
             fence_then_stack: >-
-              \|Put the task network fence in force\|.*\|Build and start the TESP-API stack\|
+              \|Put the task network fence in force\|.*\|Start the TESP-API stack\|
             pulsar_role_in_roles: >-
               {{ tesp_play.roles | select('mapping')
                  | selectattr('role', 'eq', 'galaxyproject.pulsar') | list | length == 1 }}

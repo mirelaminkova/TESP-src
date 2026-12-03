@@ -1,7 +1,7 @@
 ---
 # Issue #41: tasks/tesp-api-checkout.yml checks out tesp-api only when the
-# checkout isn't already at the pinned commit and remote, unchanged except
-# for the files the playbook writes there; against a local repository.
+# checkout isn't already at the pinned commit and remote, unchanged; against
+# a local repository.
 #
 #   ansible-playbook -i localhost, -c local tests/tesp-api-checkout.yml
 - name: Check when the tesp-api checkout is reset
@@ -29,6 +29,14 @@
         git commit -qam two
         git rev-parse HEAD
         ln -s "$R" "$R-alias"
+        # As tesp_build_dir after a new pin: checked out, but on no branch.
+        git clone -q "$R" "$R-build"
+        cd "$R-build"
+        git config user.email test@example.org
+        git config user.name test
+        git checkout -q --detach
+        git commit -q --allow-empty -m three
+        git rev-parse HEAD
       environment:
         R: "{{ scratch.path }}/repo"
       register: repo
@@ -39,21 +47,45 @@
       loop:
         - {why: a fresh host, expect: checkout}
         - {why: a re-run, expect: skip}
-        - {why: the playbook's settings.toml in the checkout, expect: skip, edit: settings.toml}
+        - {why: 'the settings.toml of a version before #22', expect: checkout, edit: settings.toml}
+        - {why: a re-run after that, expect: skip}
         - {why: a hand-edited tracked file, expect: checkout, edit: README}
         - {why: a re-run after it, expect: skip}
         - {why: a new pin, expect: checkout, version: 1}
         - {why: a re-run at the new pin, expect: skip, version: 1}
         - {why: another remote, expect: checkout, version: 1, alias: true}
-        - {why: 'no settings.toml exception, as after #22', expect: checkout, version: 1, alias: true, edit: settings.toml, generated: []}
+        - {why: the build checkout as the remote, expect: checkout, version: 2, remote: -build, refspec: HEAD}
+        - {why: a re-run from the build checkout, expect: skip, version: 2, remote: -build, refspec: HEAD}
       loop_control:
         loop_var: step
         label: "{{ step.why }}"
       vars:
         tesp_install_dir: "{{ scratch.path }}/checkout"
-        tesp_api_repo: "file://{{ scratch.path }}/repo{{ '-alias' if step.alias | default(false) else '' }}"
+        tesp_api_repo: "file://{{ scratch.path }}/repo{{ '-alias' if step.alias | default(false) else step.remote | default('') }}"
+        tesp_api_refspec: "{{ step.refspec | default(omit) }}"
         tesp_api_version: "{{ repo.stdout_lines[step.version | default(0)] }}"
-        tesp_api_checkout_generated_files: "{{ step.generated | default(['settings.toml']) }}"
+
+    # After the checkout was made, so it doesn't have the commit yet.
+    - name: Commit on another branch than the default one
+      ansible.builtin.shell: |
+        set -eu
+        cd "$R"
+        git checkout -q -b other
+        git commit -q --allow-empty -m other
+        git rev-parse HEAD
+        git checkout -q -
+      environment:
+        R: "{{ scratch.path }}/repo"
+      register: other_branch
+      changed_when: true
+
+    - name: Check out the commit on the other branch
+      ansible.builtin.include_tasks: include/tesp-api-checkout-step.yml
+      vars:
+        step: {why: a new pin on another branch, expect: checkout}
+        tesp_install_dir: "{{ scratch.path }}/checkout"
+        tesp_api_repo: "file://{{ scratch.path }}/repo"
+        tesp_api_version: "{{ other_branch.stdout }}"
 
     - name: Remove the scratch directory
       ansible.builtin.file:

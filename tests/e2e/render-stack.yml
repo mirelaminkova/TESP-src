@@ -23,6 +23,7 @@
     - name: Set paths, test secrets and the deploy time
       ansible.builtin.set_fact:
         tesp_install_dir: "{{ e2e_dir }}/tesp-api"
+        tesp_build_dir: "{{ e2e_dir }}/tesp-api-build"
         tesp_secrets_dir: "{{ e2e_dir }}/secrets"
         tesp_gateway_dir: "{{ e2e_dir }}/gateway"
         tesp_validator_dir: "{{ e2e_dir }}/validator"
@@ -40,8 +41,11 @@
     - name: Check out tesp-api at the pinned commit
       ansible.builtin.git:
         repo: "{{ tesp_api_repo }}"
-        dest: "{{ tesp_install_dir }}"
+        dest: "{{ item }}"
         version: "{{ tesp_api_version }}"
+      loop:
+        - "{{ tesp_install_dir }}"
+        - "{{ tesp_build_dir }}"
 
     - name: Create directories
       ansible.builtin.file:

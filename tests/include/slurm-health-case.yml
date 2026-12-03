@@ -93,6 +93,7 @@
     - name: Run the SLURM check
       ansible.builtin.include_tasks: ../../tasks/slurm-health.yml
       vars:
+        tesp_slurm_health_required: "{{ case.required | default(true) }}"
         tesp_slurm_health_retries: 3
         tesp_slurm_health_delay: 0
         tesp_slurm_health_settle: 0
@@ -137,8 +138,9 @@
 
     - name: The test job was cancelled only if it timed out
       ansible.builtin.assert:
-        that: scancel_file.stat.exists == (case.expect_cancel | default(false))
-        fail_msg: "scancel: expected {{ case.expect_cancel | default(false) }}: {{ case.why }}"
+        # A failed check cancels its test job too.
+        that: scancel_file.stat.exists == (case.expect_cancel | default(case.expect_rescue | default(false)))
+        fail_msg: "scancel: expected {{ case.expect_cancel | default(case.expect_rescue | default(false)) }}: {{ case.why }}"
         quiet: true
   rescue:
     - name: "Failed as expected: {{ case.why }}"
