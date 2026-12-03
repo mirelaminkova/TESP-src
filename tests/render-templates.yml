@@ -396,6 +396,8 @@
                 == '0123abcd'
               # Outside the image build context, like the secrets file.
               - not tesp_gateway_dir.startswith(tesp_install_dir)
+              - not tesp_gateway_dir.startswith(tesp_build_dir)
+              - compose.services['tesp-api'].build.context == tesp_build_dir
               - >-
                 nginx_reverse_proxy_locations
                 | selectattr('name', '==', 'tes') | map(attribute='proxy_pass')
@@ -1144,16 +1146,17 @@
                  | map('to_json') | select('search', 'set_fact": [{]"tesp_pulsar_proxy_conf_checksum"')
                  | map('from_json') | list }}
 
-        # tesp_install_dir is the tesp-api image's build context (COPY . .):
+        # tesp_build_dir is the tesp-api image's build context (COPY . .):
         # a file there that holds the token ends up in every image layer.
         - name: The Pulsar proxy config is outside the image build context
           ansible.builtin.assert:
             that:
               - not (tesp_pulsar_proxy_conf | dirname).startswith(tesp_install_dir)
+              - not (tesp_pulsar_proxy_conf | dirname).startswith(tesp_build_dir)
               - (tesp_pulsar_proxy_conf ~ ':/etc/nginx/conf.d/default.conf:ro') in files['docker-compose.yml']
             fail_msg: >-
               pulsar-token-proxy.conf must live outside {{ tesp_install_dir }}
-              (the image build context) and be what pulsar-proxy mounts (#8)
+              and {{ tesp_build_dir }} (the image build context) and be what pulsar-proxy mounts (#8)
 
         - name: The Pulsar role doesn't show diffs
           ansible.builtin.assert:
@@ -1181,9 +1184,11 @@
               - not (tesp_settings_file is match(tesp_install_dir ~ '/'))
               - not (tesp_secrets_file is match(tesp_install_dir ~ '/'))
               - not (tesp_pulsar_proxy_conf is match(tesp_install_dir ~ '/'))
+              - not (tesp_settings_file is match(tesp_build_dir ~ '/'))
+              - not (tesp_secrets_file is match(tesp_build_dir ~ '/'))
             fail_msg: >-
-              a generated tesp-api config file is in tesp_install_dir, the
-              image build context, or isn't mounted from tesp_secrets_dir
+              a generated tesp-api config file is in tesp_install_dir or
+              tesp_build_dir, or isn't mounted from tesp_secrets_dir
 
         - name: The tesp-api service carries the checksums of the config it reads
           ansible.builtin.assert:
@@ -1236,7 +1241,7 @@
           ansible.builtin.assert:
             that:
               - >-
-                not (dest is search('tesp_install_dir'))
+                not (dest is search('tesp_install_dir|tesp_build_dir'))
                 or dest is search('/docker-compose\.deploy\.yml$')
             quiet: true
           loop: "{{ build_context_tasks }}"

@@ -140,7 +140,7 @@
       ansible.builtin.assert:
         # A failed check cancels its test job too.
         that: scancel_file.stat.exists == (case.expect_cancel | default(case.expect_rescue | default(false)))
-        fail_msg: "scancel: expected {{ case.expect_cancel | default(false) }}: {{ case.why }}"
+        fail_msg: "scancel: expected {{ case.expect_cancel | default(case.expect_rescue | default(false)) }}: {{ case.why }}"
         quiet: true
   rescue:
     - name: "Failed as expected: {{ case.why }}"

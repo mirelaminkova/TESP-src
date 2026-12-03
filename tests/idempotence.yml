@@ -190,15 +190,20 @@
       ansible.builtin.assert:
         that:
           - names.index("Check that the stack's subnet is free") < names.index("Build the TESP-API stack's images")
-          - names.index("Build the TESP-API stack's images") < names.index('Template the generated TESP-API config')
+          - names.index('The CA bundle is a file') < names.index('Template the TES gateway config')
           - names.index("Build the TESP-API stack's images") < names.index('Template the TES gateway config')
-          - names.index('Configure the token validator') < names.index('Check out TESP-API')
+          - names.index('Template the TES gateway config') < names.index('Template the generated TESP-API config')
+          - names.index('Template the TES gateway config') < names.index('Configure the token validator')
+          - names.index('Template the generated TESP-API config') < names.index('Check out TESP-API')
+          - names.index('Template Pulsar token-injection proxy config') < names.index("Check that the stack's subnet is free")
+          - checkout.vars.tesp_api_repo is search('tesp_build_dir')
           - names.index('Check out TESP-API') < names.index('Take the stack down to recreate its networks on the pinned subnets')
           - start['community.docker.docker_compose_v2'].build == 'never'
         quiet: true
       vars:
         names: "{{ play_tasks | map(attribute='name', default='') | list }}"
         start: "{{ play_tasks | selectattr('name', 'eq', 'Start the TESP-API stack') | first }}"
+        checkout: "{{ play_tasks | selectattr('name', 'eq', 'Check out TESP-API') | first }}"
 
     - name: The nginx reverse proxy role runs only through tasks/nginx-locations.yml
       ansible.builtin.assert:

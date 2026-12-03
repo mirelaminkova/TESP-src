@@ -561,10 +561,24 @@
     # on this node's SLURM/DRMAA. Deployed as a Docker Compose stack
     # (tesp-api + MongoDB + a token-injecting Pulsar proxy).
     #
-    # The order keeps a running stack working if the deploy stops: first what
-    # can fail and changes nothing the running containers read (the subnet
-    # check, building and pulling the images), then the config, and the
-    # checkout (mounted in the tesp-api container) last.
+    # The order keeps a running stack working if the deploy stops, also after a
+    # reboot, when its containers read their config again. First what can fail:
+    # the subnet and CA bundle checks, the images, and the gateway config,
+    # which nginx checks before it replaces the old one. Then the other config
+    # and the checkout (mounted in the tesp-api container).
+
+    # Before all that: Pulsar already has its token, so a stack that restarts
+    # must get the same one.
+    - name: Template Pulsar token-injection proxy config
+      ansible.builtin.template:
+        src: templates/tesp-api/pulsar-token-proxy.conf.j2
+        dest: "{{ tesp_pulsar_proxy_conf }}"
+        owner: root
+        group: root
+        mode: '0640'  # holds the Pulsar token
+      # --diff would print the token; diff: false rather than no_log keeps
+      # template errors visible.
+      diff: false
 
     # Issue #44: the stack's network has a fixed subnet (tesp_stack_subnet).
     # It must not collide with another Docker network or a route of the
@@ -580,31 +594,23 @@
       changed_when: false
       check_mode: false
 
+    - name: Check the validator's CA bundle
+      ansible.builtin.stat:
+        path: "{{ tesp_oauth_ca_bundle }}"
+      register: tesp_oauth_ca_bundle_stat
+      when: tesp_oauth_enabled | bool and tesp_oauth_ca_bundle | length > 0
+
+    # Docker would create a missing path as an empty directory, and every
+    # token would be refused.
+    - name: The CA bundle is a file
+      ansible.builtin.assert:
+        that: tesp_oauth_ca_bundle_stat.stat.isreg | default(false)
+        fail_msg: tesp_oauth_ca_bundle {{ tesp_oauth_ca_bundle }} is not a file.
+        quiet: true
+      when: tesp_oauth_enabled | bool and tesp_oauth_ca_bundle | length > 0
+
     - name: Build the TESP-API stack's images
       ansible.builtin.include_tasks: tasks/tesp-api-images.yml
-
-    # Issue #10: settings.toml and the S3 keys, outside the image build
-    # context; a change recreates tesp-api (see the task file).
-    - name: Template the generated TESP-API config
-      ansible.builtin.include_tasks: tasks/tesp-api-config.yml
-
-    - name: Template Pulsar token-injection proxy config
-      ansible.builtin.template:
-        src: templates/tesp-api/pulsar-token-proxy.conf.j2
-        dest: "{{ tesp_pulsar_proxy_conf }}"
-        owner: root
-        group: root
-        mode: '0640'  # holds the Pulsar token
-      # --diff would print the token; diff: false rather than no_log keeps
-      # template errors visible.
-      diff: false
-
-    # Earlier versions wrote it into the checkout, then also the image build context, so every image
-    # built from there holds the token.
-    - name: Remove the Pulsar proxy config from the tesp-api checkout
-      ansible.builtin.file:
-        path: "{{ tesp_install_dir }}/pulsar-token-proxy.conf"
-        state: absent
 
     # pulsar-proxy keeps the file it started with: the template replaces the
     # bind-mounted file (new inode) and nginx reads it only at start. The
@@ -749,21 +755,6 @@
             group: root
             mode: '0755'
 
-        - name: Check the validator's CA bundle
-          ansible.builtin.stat:
-            path: "{{ tesp_oauth_ca_bundle }}"
-          register: tesp_oauth_ca_bundle_stat
-          when: tesp_oauth_ca_bundle | length > 0
-
-        # Docker would create a missing path as an empty directory, and every
-        # token would be refused.
-        - name: The CA bundle is a file
-          ansible.builtin.assert:
-            that: tesp_oauth_ca_bundle_stat.stat.isreg | default(false)
-            fail_msg: tesp_oauth_ca_bundle {{ tesp_oauth_ca_bundle }} is not a file.
-            quiet: true
-          when: tesp_oauth_ca_bundle | length > 0
-
         # No secrets in it; the validator (nobody) reads it.
         - name: Template the validator config
           ansible.builtin.template:
@@ -778,12 +769,21 @@
           ansible.builtin.set_fact:
             tesp_validator_conf_checksum: "{{ tesp_validator_conf.checksum | default('check-mode') }}"
 
+    # Issue #10: settings.toml and the S3 keys, outside the image build
+    # context; a change recreates tesp-api (see the task file).
+    - name: Template the generated TESP-API config
+      ansible.builtin.include_tasks: tasks/tesp-api-config.yml
+
     # tesp-api runs from this checkout (mounted at /app). Upgrading from a
     # version that kept the generated settings.toml in it resets that file to
     # the fork's defaults (no password), so right before the stack starts anew.
     # Issue #41: without a forced reset on every run (see the task file).
+    # From the local build checkout: git resets the files before it fetches,
+    # so a fetch over the network that fails would leave them reset.
     - name: Check out TESP-API
       ansible.builtin.include_tasks: tasks/tesp-api-checkout.yml
+      vars:
+        tesp_api_repo: "{{ tesp_build_dir }}"
 
     - name: Ensure TESP-API MongoDB data directory exists
       ansible.builtin.file:
@@ -834,6 +834,29 @@
         # Drops the validator when tokens are switched off.
         remove_orphans: true
 
+    # Earlier versions wrote it into the checkout, which was the image build
+    # context, so every image built from there holds the token. Now nothing
+    # mounts it any more.
+    - name: Remove the Pulsar proxy config from the tesp-api checkout
+      ansible.builtin.file:
+        path: "{{ tesp_install_dir }}/pulsar-token-proxy.conf"
+        state: absent
+
+    - name: Create directory /srv/static/
+      ansible.builtin.file:
+        path: /srv/static/
+        state: directory
+        mode: '0755'
+
+    - name: Template out the welcome
+      ansible.builtin.template:
+        src: templates/welcome.html
+        dest: /srv/static/index.html
+        owner: www-data
+        group: www-data
+        mode: '0640'
+      diff: false  # shows the TES password
+
     # The gateway trusts X-Real-IP only from the networks' bridge addresses;
     # on any other address every client would look like one (one rate-limit
     # bucket, no Basic source matching).
@@ -866,21 +889,6 @@
       loop_control:
         label: "{{ item.item }}"
       when: not ansible_check_mode
-
-    - name: Create directory /srv/static/
-      ansible.builtin.file:
-        path: /srv/static/
-        state: directory
-        mode: '0755'
-
-    - name: Template out the welcome
-      ansible.builtin.template:
-        src: templates/welcome.html
-        dest: /srv/static/index.html
-        owner: www-data
-        group: www-data
-        mode: '0640'
-      diff: false  # shows the TES password
 
     # Issue #43, again with a test job now that the Pulsar user, its groups
     # and the task network fence are in place: what Pulsar's submissions go

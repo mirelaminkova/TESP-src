@@ -28,6 +28,7 @@
         - name: Set paths and test secrets
           ansible.builtin.set_fact:
             tesp_install_dir: "{{ scratch.path }}/srv/tesp-api"
+            tesp_build_dir: "{{ scratch.path }}/srv/tesp-api-build"
             tesp_secrets_dir: "{{ scratch.path }}/etc/tesp-api"
             pulsar_token: test-pulsar-token-7Hq2
             tesp_basic_auth_password: test-tes-password-K9xw
@@ -37,13 +38,14 @@
             # Set by playbook.yml from pulsar-token-proxy.conf.
             tesp_pulsar_proxy_conf_checksum: 3333cccc
 
-        - name: Create the build context and the config directory
+        - name: Create the checkouts and the config directory
           ansible.builtin.file:
             path: "{{ item }}"
             state: directory
             mode: '0700'
           loop:
             - "{{ tesp_install_dir }}"
+            - "{{ tesp_build_dir }}"
             - "{{ tesp_secrets_dir }}"
 
         # --- first deploy ---------------------------------------------------
@@ -52,13 +54,15 @@
           vars:
             run: first
 
-        - name: Find files in the build context
+        - name: Find files in the checkouts
           ansible.builtin.find:
-            paths: "{{ tesp_install_dir }}"
+            paths:
+              - "{{ tesp_install_dir }}"
+              - "{{ tesp_build_dir }}"
             hidden: true
           register: in_context
 
-        - name: The build context has no generated file
+        - name: The checkouts have no generated file
           ansible.builtin.assert:
             that: in_context.matched == 0
             fail_msg: "{{ in_context.files | map(attribute='path') | list }}"
@@ -84,7 +88,7 @@
                 labels.first.api.values() | select('match', '^[0-9a-f]{40,}$')
                 | list | length == 2
               # Checksums only: no secret reaches the compose file, which is
-              # in the build context.
+              # world-readable.
               - pulsar_token not in compose_src.first
               - tesp_basic_auth_password not in compose_src.first
               - src_s3_secret_access_key not in compose_src.first
