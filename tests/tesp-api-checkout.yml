@@ -54,15 +54,38 @@
         - {why: a new pin, expect: checkout, version: 1}
         - {why: a re-run at the new pin, expect: skip, version: 1}
         - {why: another remote, expect: checkout, version: 1, alias: true}
-        - {why: the build checkout as the remote, expect: checkout, version: 2, remote: -build}
-        - {why: a re-run from the build checkout, expect: skip, version: 2, remote: -build}
+        - {why: the build checkout as the remote, expect: checkout, version: 2, remote: -build, refspec: HEAD}
+        - {why: a re-run from the build checkout, expect: skip, version: 2, remote: -build, refspec: HEAD}
       loop_control:
         loop_var: step
         label: "{{ step.why }}"
       vars:
         tesp_install_dir: "{{ scratch.path }}/checkout"
         tesp_api_repo: "file://{{ scratch.path }}/repo{{ '-alias' if step.alias | default(false) else step.remote | default('') }}"
+        tesp_api_refspec: "{{ step.refspec | default(omit) }}"
         tesp_api_version: "{{ repo.stdout_lines[step.version | default(0)] }}"
+
+    # After the checkout was made, so it doesn't have the commit yet.
+    - name: Commit on another branch than the default one
+      ansible.builtin.shell: |
+        set -eu
+        cd "$R"
+        git checkout -q -b other
+        git commit -q --allow-empty -m other
+        git rev-parse HEAD
+        git checkout -q -
+      environment:
+        R: "{{ scratch.path }}/repo"
+      register: other_branch
+      changed_when: true
+
+    - name: Check out the commit on the other branch
+      ansible.builtin.include_tasks: include/tesp-api-checkout-step.yml
+      vars:
+        step: {why: a new pin on another branch, expect: checkout}
+        tesp_install_dir: "{{ scratch.path }}/checkout"
+        tesp_api_repo: "file://{{ scratch.path }}/repo"
+        tesp_api_version: "{{ other_branch.stdout }}"
 
     - name: Remove the scratch directory
       ansible.builtin.file:

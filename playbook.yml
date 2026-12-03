@@ -284,6 +284,19 @@
       diff: false
 
   post_tasks:
+    # Pulsar now has its token; a pulsar-proxy that restarts must get the same
+    # one, also if this run stops later on.
+    - name: Template Pulsar token-injection proxy config
+      ansible.builtin.template:
+        src: templates/tesp-api/pulsar-token-proxy.conf.j2
+        dest: "{{ tesp_pulsar_proxy_conf }}"
+        owner: root
+        group: root
+        mode: '0640'  # holds the Pulsar token
+      # --diff would print the token; diff: false rather than no_log keeps
+      # template errors visible.
+      diff: false
+
     # Cap mksquashfs, which converts an uncached image inside the task's job,
     # so the conversion fits a small ram_gb (issue #42). apptainer.conf is
     # read at each apptainer run: no restart.
@@ -567,19 +580,6 @@
     # which nginx checks before it replaces the old one. Then the other config
     # and the checkout (mounted in the tesp-api container).
 
-    # Before all that: Pulsar already has its token, so a stack that restarts
-    # must get the same one.
-    - name: Template Pulsar token-injection proxy config
-      ansible.builtin.template:
-        src: templates/tesp-api/pulsar-token-proxy.conf.j2
-        dest: "{{ tesp_pulsar_proxy_conf }}"
-        owner: root
-        group: root
-        mode: '0640'  # holds the Pulsar token
-      # --diff would print the token; diff: false rather than no_log keeps
-      # template errors visible.
-      diff: false
-
     # Issue #44: the stack's network has a fixed subnet (tesp_stack_subnet).
     # It must not collide with another Docker network or a route of the
     # workspace; the stack's own network, from an earlier deploy, doesn't
@@ -784,6 +784,7 @@
       ansible.builtin.include_tasks: tasks/tesp-api-checkout.yml
       vars:
         tesp_api_repo: "{{ tesp_build_dir }}"
+        tesp_api_refspec: HEAD
 
     - name: Ensure TESP-API MongoDB data directory exists
       ansible.builtin.file:

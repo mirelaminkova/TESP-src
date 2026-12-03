@@ -31,9 +31,9 @@
     repo: "{{ tesp_api_repo }}"
     dest: "{{ tesp_install_dir }}"
     version: "{{ tesp_api_version }}"
-    # Also what the remote has checked out: the pinned commit, when the remote
-    # is the build checkout, whose branches may be older.
-    refspec: HEAD
+    # HEAD where the remote is the build checkout: it has the pinned commit
+    # checked out, but maybe on no branch. Unset, git fetches every branch.
+    refspec: "{{ tesp_api_refspec | default(omit) }}"
     force: true
   register: tesp_api_checkout_clone
   when: tesp_api_checkout.stdout_lines != [tesp_api_version, tesp_api_repo, 'clean']

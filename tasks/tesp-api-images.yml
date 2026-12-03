@@ -3,8 +3,8 @@
 # stays as it is: if a build or a pull fails, the deploy stops and the old
 # API keeps running, also after a reboot. So not from tesp_install_dir, which
 # the running tesp-api container has mounted, but from a checkout of its own
-# (tesp_build_dir), and before the playbook changes anything the running
-# containers read. `docker compose up` then builds nothing.
+# (tesp_build_dir), and before the playbook changes the config and checkout the
+# running containers read. `docker compose up` then builds nothing.
 #
 # Included by playbook.yml.
 
